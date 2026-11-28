@@ -12,10 +12,10 @@ import { ALL_GROUP_COMMANDS, GROUP_AUTO_ONLY_COMMANDS, GROUP_SECURITY_MENU, isSe
 import { PREMIUM_COMMANDS, PREMIUM_PACKAGES, LIMIT_EXEMPT_COMMANDS, ensureUserRecord, isUserPremium, formatRemainingTime, checkAndConsumeDailyLimit, handlePremiumCommand, startPremiumAndQrisWatcher, handlePremiumProofText } from './premium_limit.js';
 import { GAME_COMMANDS, handleGameInput, handleGameCommand } from './handler.js';
 import { NAZE_COMMANDS, handleNazeCommand, handleNazeQuizInput } from './naze_api.js';
-import { DOWNLOAD_COMMANDS, DOWNLOAD_MENU, handleDownloadCommand, handleDirectUrlAutoDownload, fetchWithTimeout, fetchBuffer, extractUrl, mediaBufferToWebpSticker, createBratSticker, urlOrTextToWebpSticker, extractAndDownloadViewOnce, sendNativeInteractiveButtons, panggilServerAISatSet, getAnimeImageUrl } from './engines.js';
+import { DOWNLOAD_COMMANDS, DOWNLOAD_MENU, handleDownloadCommand, handleDirectUrlAutoDownload, fetchWithTimeout, fetchBuffer, extractUrl, mediaBufferToWebpSticker, videoBufferToVoiceNote, createBratSticker, urlOrTextToWebpSticker, extractAndDownloadViewOnce, sendNativeInteractiveButtons, panggilServerAISatSet, getAnimeImageUrl } from './engines.js';
 
 // --- filter log sesi Signal (berisi kunci privat) ---
-const _noisy = /^(Closing session|Opening session|Removing old closed session|Migrating session|Session already (closed|open))/;
+const _noisy = /^(Closing session|Opening session|Removing old closed session|Migrating session|Session already (closed|open)|Closing open session|Failed to decrypt message with any known session|Session error:)/;
 for (const lvl of ['log', 'info', 'warn']) {
   const orig = console[lvl].bind(console);
   console[lvl] = (...a) => { if (typeof a[0] === 'string' && _noisy.test(a[0])) return; orig(...a); };
@@ -57,7 +57,7 @@ const MENU_CATEGORIES = {
   SEARCH: ['cuaca', 'wthr', 'setlokasi', 'lokasi', 'praytime', 'surah', 'wiki', 'npm', 'define', 'fakta', 'motivasi', 'kbbi'],
   ANIME: ['waifu', 'neko', 'shinobu', 'megumin', 'cuddle', 'cry', 'kiss', 'lick', 'bonk', 'yeet', 'blush', 'smile', 'highfive', 'handhold', 'nom', 'bite', 'glomp', 'slap', 'kill', 'kickanime', 'happy', 'wink', 'poke', 'cringe'],
   FUN: GAME_COMMANDS,
-  STICKER_LOGO: ['sticker', 'stiker', 's', 'brat', 'bratvid', 'bratvideo', 'ttp', 'attp', 'qc', 'animasi', 'linkvideo', 'font', 'fancy', 'logo', 'neon', 'gold', 'galaxy', 'glitch', 'matrix', 'graffiti', 'thunder'],
+  STICKER_LOGO: ['sticker', 'stiker', 's', 'saudio', 'brat', 'bratvid', 'bratvideo', 'ttp', 'attp', 'qc', 'animasi', 'linkvideo', 'font', 'fancy', 'logo', 'neon', 'gold', 'galaxy', 'glitch', 'matrix', 'graffiti', 'thunder'],
   TOOLS: ['rvo', 'rvop', 'vv', 'hitung', 'catat', 'catatan', 'terjemah', 'translate', 'id', 'getpp', 'getbio', 'gpass', 'qr', 'shorturl', 'waktu', 'base64', 'reverse', 'ssweb', 'fixsession'],
   OWNER: ['grupsetuju', 'gruptolak', 'aktifkanbot', 'nonaktifkanbot', 'grupdaftar', 'sari', 'setnama', 'setname', 'botname', 'updatebio', 'block', 'unblock', 'blocklist', 'autoread', 'autotyping', 'mode', 'badwords', 'addkata', 'delkata', 'clean'],
   SYSTEM: ['menu', 'help', 'allmenu', 'groupmenu', 'aimenu', 'downloadmenu', 'dlmenu', 'searchmenu', 'animemenu', 'funmenu', 'logomenu', 'toolsmenu', 'ownermenu', 'ping', 'ping2', 'speed', 'os', 'alive', 'runtime', 'uptime', 'owner', 'status', 'selftest', 'statusbot', 'cekfitur', 'autorepair', 'update'],
@@ -111,14 +111,33 @@ const saveMemory = () => (memoryQueue = memoryQueue.then(async () => {
   await fsPromises.writeFile(tmp, JSON.stringify(dbMemory, null, 2), 'utf-8');
   await fsPromises.rename(tmp, MEMORY_FILE);
 }).catch((e) => console.error('[memory] gagal simpan:', e?.message)));
-// Tipografi seragam: judul tebal + jumlah miring, perintah monospace sebaris (otomatis turun baris di layar kecil)
+// ── Tipografi: small-caps untuk teks biasa, huruf tebal sans untuk judul. Perintah dalam `...` tidak diubah ──
+const SMALL_CAPS = { a: 'ᴀ', b: 'ʙ', c: 'ᴄ', d: 'ᴅ', e: 'ᴇ', f: 'ꜰ', g: 'ɢ', h: 'ʜ', i: 'ɪ', j: 'ᴊ', k: 'ᴋ', l: 'ʟ', m: 'ᴍ', n: 'ɴ', o: 'ᴏ', p: 'ᴘ', q: 'ǫ', r: 'ʀ', s: 'ꜱ', t: 'ᴛ', u: 'ᴜ', v: 'ᴠ', w: 'ᴡ', x: 'x', y: 'ʏ', z: 'ᴢ' };
+const mapCode = (t, f) => String(t).split(/(`[^`]*`)/).map((seg) => (seg.startsWith('`') ? seg : f(seg))).join('');
+const sc = (t) => mapCode(t, (x) => x.replace(/[a-z]/gi, (ch) => SMALL_CAPS[ch.toLowerCase()]));
+const bd = (t) => mapCode(t, (x) => [...x].map((ch) => {
+  const k = ch.codePointAt(0);
+  if (k >= 65 && k <= 90) return String.fromCodePoint(0x1D5D4 + k - 65);
+  if (k >= 97 && k <= 122) return String.fromCodePoint(0x1D5EE + k - 97);
+  if (k >= 48 && k <= 57) return String.fromCodePoint(0x1D7EC + k - 48);
+  return ch;
+}).join(''));
 const DIV = '┈┈┈┈┈┈┈┈┈┈';
-const box = (title, cmds) => `*${title}* _(${cmds.length})_\n${cmds.map((c) => `\`.${c}\``).join('  ')}`;
-// Ubah menu lama berbingkai (╭┈─〔 ... 〕) jadi gaya seragam: judul tebal + kutipan, tanpa garis panjang
+// Alias dan pintasan menu: tetap berfungsi, tetapi tidak ditampilkan agar daftar tidak menumpuk
+const HIDDEN_CMDS = new Set(['groupmenu', 'aimenu', 'downloadmenu', 'dlmenu', 'searchmenu', 'animemenu', 'funmenu', 'logomenu', 'toolsmenu', 'ownermenu',
+  'ping2', 'speed', 'os', 'runtime', 'alive', 'stiker', 'translate', 'setname', 'botname', 'cekfitur', 'autorepair']);
+const box = (title, cmds) => {
+  const shown = cmds.filter((c) => !HIDDEN_CMDS.has(c));
+  return `⌯ ${bd(title.toUpperCase())} (${shown.length})\n${shown.map((c) => `\`.${c}\``).join('  ')}`;
+};
+// Ubah menu lama berbingkai jadi gaya seragam: judul ⌯ tebal, catatan sebagai kutipan, butir "-" dengan deskripsi small-caps
 const prettify = (t) => String(t)
   .replace(/^\*╭[^\n]*?〔\s*(.*?)\s*〕[^\n]*\*$/gm, '*$1*')
   .replace(/^\*╰[^\n]*\*\n?/gm, '')
-  .replace(/^\*│\*\s?/gm, '> ');
+  .replace(/^\*│\*\s?/gm, '> ')
+  .replace(/^\*(.+)\*$/gm, (_, h) => `⌯ ${bd(h.toUpperCase())}`)
+  .replace(/^• (.*)$/gm, (_, r) => `- ${sc(r)}`)
+  .replace(/^> (.*)$/gm, (_, r) => `> ${sc(r)}`);
 
 function getUptime() {
   const s = Math.floor((Date.now() - bot.startTime) / 1000);
@@ -325,24 +344,29 @@ async function sendMainMenu(c) {
   const rec = ensureUserRecord(dbMemory, c.senderNum);
   const u = getUserInfo(c, rec);
   const body = [
-    `🗓️ _${getFullDateTime()}_`,
+    `${sc('hello')} ${c.pushName} 👋`,
+    sc(`saya ${bot.userName.toLowerCase()}, bot whatsapp yang siap membantu.`),
     '',
-    `👋 Selamat ${getGreeting()}, *${c.pushName}*!`,
-    'Pilih lewat tombol, atau ketik perintah. Bantuan: *.help <perintah>*',
+    `⌯ ${bd('INFO PENGGUNA')}`,
+    `- ${sc('nama')} : ${c.pushName}`,
+    `- ${sc('status')} : ${u.label}`,
+    `- ${sc('limit')} : ${u.limit}`,
+    `- ${sc('vvip')} : ${u.vip}`,
+    `- ${sc('lokasi')} : ${rec.city || sc('belum diset')}`,
+    `- ${sc('versi')} : v${dbMemory.version}`,
     '',
-    '*👤 INFO PENGGUNA*',
-    `> Nama: ${c.pushName}`,
-    `> Status: ${u.label}`,
-    `> Limit: ${u.limit}`,
-    `> VVIP: ${u.vip}`,
-    `> Lokasi: ${rec.city || 'Belum diset (ketik: lokasi di bandung)'}`,
-    `> Versi: v${dbMemory.version}`,
+    `⌯ ${bd('KATEGORI MENU')}`,
+    ...MENU_GROUPS.map((g) => `- ${g.icon} ${sc(g.title.toLowerCase())}`),
+    '',
+    `${sc('gunakan')}: .allmenu [${sc('kategori')}]`,
+    `${sc('contoh')}: .allmenu ai`,
+    `© ${bot.userName}`,
   ].join('\n');
   lastReplyTextByJid.set(c.jid, body);
   await sendNativeInteractiveButtons(c.sock, c.jid, {
-    title: `🤖 ${bot.userName} • MENU UTAMA`,
+    title: `🤖 ${bot.userName}`,
     body,
-    footer: 'Ketik .qris untuk upgrade VVIP Unlimited',
+    footer: sc('ketik .qris untuk upgrade vvip'),
     buttons: [{ text: '📋 ALLMENU', id: 'allmenu' }, { text: '💎 QRIS • JADI VIP', id: 'qris' }, { text: '🚨 LAPORKAN ERROR', id: '.laporkanerror' }],
   }, c.msg);
 }
@@ -359,15 +383,14 @@ const sendAllMenu = (c) => sendNativeInteractiveButtons(c.sock, c.jid, {
 // Allmenu satu pesan: kepala ringkas, lalu tiap kelompok dipisah garis pendek
 const sendFullMenuText = (c) => {
   const head = [
-    `*✦ ${bot.userName} ✦*`,
-    '_Daftar lengkap fitur_',
-    '',
-    `> ${ALL_COMMANDS_SET.size} fitur • ${MENU_GROUPS.length} kelompok`,
-    `> Owner: ${OWNER_NAME}`,
-    '> Detail perintah: *.help <perintah>*',
+    `⌯ ${bd(bot.userName.toUpperCase())}`,
+    `- ${sc('total fitur')} : ${ALL_COMMANDS_SET.size}`,
+    `- ${sc('kelompok')} : ${MENU_GROUPS.length}`,
+    `- ${sc('owner')} : ${OWNER_NAME}`,
+    `- ${sc('detail perintah')} : .help <${sc('perintah')}>`,
   ].join('\n');
-  const groups = MENU_GROUPS.map((g) => (g.raw ? prettify(g.raw) : box(`${g.icon} ${g.title.toUpperCase()}`, g.cmds)));
-  return c.reply(`${head}\n\n${DIV}\n\n${groups.join(`\n\n${DIV}\n\n`)}\n\n${DIV}\n_Kembali: .menu • Upgrade VVIP: .qris_`);
+  const groups = MENU_GROUPS.map((g) => (g.raw ? prettify(g.raw) : box(`${g.icon} ${g.title}`, g.cmds)));
+  return c.reply(`${head}\n\n${DIV}\n\n${groups.join(`\n\n${DIV}\n\n`)}\n\n${DIV}\n${sc('kembali')}: .menu • ${sc('upgrade vvip')}: .qris`);
 };
 
 // Bantuan per perintah: kelompok, contoh pemakaian (jika ada), dan baris deskripsi dari menu
@@ -747,6 +770,21 @@ on(MENU_CATEGORIES.ANIME, async ({ cmd, reply, send }) => {
 });
 
 /* ── Stiker & logo ── */
+// .saudio: video → stiker animasi + audio (maks 10 dtk) sebagai pesan suara pendamping.
+// Catatan: ini BUKAN stiker bersuara asli WhatsApp (format pesannya belum didukung Baileys).
+on('saudio', async (c) => {
+  const q = unwrapMessageContent(QUOTED(c));
+  const vid = c.unwrapped.videoMessage || q.videoMessage;
+  if (!vid) return c.reply('⚠️ Balas video (atau kirim video) dengan `.saudio`.\n_Hasil: stiker animasi + audio pendamping (bukan stiker bersuara asli)._');
+  if ((vid.seconds || 0) > 30) return c.reply('⚠️ Video terlalu panjang. Pakai video maksimal 30 detik.');
+  const buf = await downloadBuffer(vid, 'video');
+  const [webp, voice] = await Promise.all([mediaBufferToWebpSticker(buf, true), videoBufferToVoiceNote(buf, 10)]);
+  if (!webp) return c.reply('⚠️ Gagal membuat stiker dari video itu. Coba video lain.');
+  await c.send({ sticker: webp });
+  if (voice) await c.sock.sendMessage(c.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: c.msg });
+  else await c.reply('ℹ️ Video ini tidak punya suara, jadi hanya stikernya yang dikirim.');
+}, { usage: 'balas video dengan .saudio' });
+
 on(['sticker', 'stiker', 's'], async (c) => {
   const q = unwrapMessageContent(QUOTED(c));
   const img = c.unwrapped.imageMessage || q.imageMessage;
