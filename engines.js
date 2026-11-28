@@ -5,7 +5,8 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { downloadContentFromMessage, generateWAMessageFromContent, proto } from '@whiskeysockets/baileys';
-import { nazeTikTok, nazeYouTube, nazeSocial, askNaze } from './naze_api.js';
+import { nazeTikTok, nazeYouTube, nazeSocial, askNaze, cleanAI } from './naze_api.js';
+export { cleanAI };
 
 const execFileAsync = promisify(execFile);
 
@@ -150,7 +151,9 @@ async function raceFirst(tasks) {
       if (!r) throw new Error('empty');
       return r;
     }));
-  } catch {
+  } catch (e) {
+    // Catat alasan tiap penyedia gagal ('empty' = tak ada tautan unduhan) agar mudah didiagnosis di Logs
+    console.error('[unduh] semua penyedia gagal:', (e?.errors || [e]).map((x) => String(x?.message || x).slice(0, 90)).join(' | '));
     return null;
   } finally {
     ac.abort();
@@ -858,6 +861,23 @@ async function dispatch({ sock, jid, cmd, param, msg, reply }) {
 
 /* ───────────────────────── Stiker, ViewOnce, AI & UI ───────────────────────── */
 
+// Ambil audio dari video (maks 10 detik) sebagai pesan suara ogg/opus; null jika video tanpa audio atau ffmpeg gagal
+export async function videoBufferToVoiceNote(buffer, maxSec = 10) {
+  const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const inPath = path.join(os.tmpdir(), `va_${id}.mp4`);
+  const outPath = path.join(os.tmpdir(), `va_${id}.ogg`);
+  try {
+    await fsPromises.writeFile(inPath, buffer);
+    await execFileAsync('ffmpeg', ['-y', '-i', inPath, '-vn', '-t', String(maxSec), '-c:a', 'libopus', '-b:a', '32k', '-ar', '48000', '-ac', '1', '-f', 'ogg', outPath], { timeout: 60000 });
+    const out = await fsPromises.readFile(outPath);
+    return out.length > 200 ? out : null; // file terlalu kecil = tidak ada audio
+  } catch {
+    return null;
+  } finally {
+    await Promise.all([inPath, outPath].map((f) => fsPromises.unlink(f).catch(() => {})));
+  }
+}
+
 export async function mediaBufferToWebpSticker(buffer, isVideo = false) {
   const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const inPath = path.join(os.tmpdir(), `in_${id}.${isVideo ? 'mp4' : 'png'}`);
@@ -955,7 +975,7 @@ export async function panggilServerAISatSet(prompt, systemInstruction = 'Jawab s
       }, 18000);
       if (!res.ok) return null;
       const text = (await res.text()).trim();
-      return text && !/<!doctype|<html/i.test(text) ? text : null;
+      return text && !/<!doctype|<html/i.test(text) ? cleanAI(text) : null;
     } catch {
       return null;
     }
@@ -982,4 +1002,4 @@ export async function getAnimeImageUrl(category = 'waifu') {
   } catch {
     return null;
   }
-    }
+}
