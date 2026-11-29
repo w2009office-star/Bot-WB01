@@ -1,5 +1,5 @@
 import fsPromises from 'fs/promises';
-import { existsSync } from 'fs';
+import { existsSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -16,7 +16,15 @@ const LOCAL_BIN = path.join(process.cwd(), 'bin', process.platform === 'win32' ?
 let YTDLP = process.env.YTDLP_BIN || (existsSync(LOCAL_BIN) ? LOCAL_BIN : 'yt-dlp');
 
 const PROXY = (process.env.YTDLP_PROXY || '').trim();
-const COOKIES_SRC = process.env.YTDLP_COOKIES ? path.resolve(process.env.YTDLP_COOKIES) : '';
+// Alternatif tanpa file di repo: isi cookies.txt (base64) disimpan di variabel Railway YTDLP_COOKIES_B64
+let cookiesFromB64 = '';
+if (!process.env.YTDLP_COOKIES && process.env.YTDLP_COOKIES_B64) {
+  try {
+    cookiesFromB64 = path.join(os.tmpdir(), 'yt_cookies_src.txt');
+    writeFileSync(cookiesFromB64, Buffer.from(process.env.YTDLP_COOKIES_B64.trim(), 'base64'), { mode: 0o600 });
+  } catch (e) { cookiesFromB64 = ''; console.warn('[yt-dlp] YTDLP_COOKIES_B64 gagal ditulis:', e?.message); }
+}
+const COOKIES_SRC = process.env.YTDLP_COOKIES ? path.resolve(process.env.YTDLP_COOKIES) : cookiesFromB64;
 if (COOKIES_SRC && !existsSync(COOKIES_SRC)) console.warn('[yt-dlp] YTDLP_COOKIES tidak ditemukan:', COOKIES_SRC);
 if (PROXY && !/^(https?|socks5h?|socks4a?):\/\//i.test(PROXY)) console.warn('[yt-dlp] YTDLP_PROXY harus diawali http:// atau socks5://');
 const ytNet = (cookieFile = '') => [...(PROXY ? ['--proxy', PROXY] : []), ...(cookieFile ? ['--cookies', cookieFile] : [])];
