@@ -8,6 +8,8 @@ export function mulaiWeb({
   requestNewPairingCode = null,
 } = {}) {
   const port = Number(process.env.PORT || 3000);
+  const PANEL_KEY = process.env.WEB_PANEL_KEY || ''; // opsional: jika diisi, panel/QR/OTP hanya bisa dibuka dengan ?key=...
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const DURATION_MS = 60 * 1000;
 
   let trackedToken = '';
@@ -28,14 +30,21 @@ export function mulaiWeb({
     return Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
   }
 
-  http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
+    const qKey = new URL(req.url || '/', 'http://x').searchParams.get('key') || '';
+    if (PANEL_KEY && qKey !== PANEL_KEY) {
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Akses ditolak: tambahkan ?key=KUNCI_PANEL');
+      return;
+    }
 
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
 
     if (urlPath === '/api/refresh-pairing') {
+      if (bot.connected) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, reason: 'sudah terhubung' })); return; }
       bot.pairingCode = null;
       trackedToken = '';
       expiresAt = Date.now() + DURATION_MS;
@@ -73,7 +82,7 @@ export function mulaiWeb({
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>${payload.bot} — Live Panel</title>
+  <title>${esc(payload.bot)} — Live Panel</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
     body { background: #090d16; color: #f1f5f9; min-height: 100vh; display: flex; justify-content: center; padding: 16px 12px 28px; }
@@ -113,7 +122,7 @@ export function mulaiWeb({
 <body>
   <div class="container">
     <div class="header">
-      <h1 id="botTitle">🤖 ${payload.bot}</h1>
+      <h1 id="botTitle">🤖 ${esc(payload.bot)}</h1>
       <div class="meta" id="botMeta">Versi ${payload.version} • ${payload.features} Fitur Aktif</div>
       <div id="statusBadge" class="badge ${payload.connected ? 'online' : 'offline'}">
         <span class="dot"></span>
@@ -160,6 +169,7 @@ export function mulaiWeb({
   </div>
 
   <script>
+    const KEYQ = ${JSON.stringify(PANEL_KEY ? `?key=${encodeURIComponent(PANEL_KEY)}` : '')};
     let lastQrValue = ${JSON.stringify(payload.qr || '')};
 
     function copyOtp() {
@@ -190,12 +200,12 @@ export function mulaiWeb({
 
     async function refreshAuth() {
       document.getElementById('otpText').innerText = 'MEMPERBARUI...';
-      try { await fetch('/api/refresh-pairing'); } catch (e) {}
+      try { await fetch('/api/refresh-pairing' + KEYQ); } catch (e) {}
     }
 
     async function pollRealtime() {
       try {
-        const res = await fetch('/api/status', { cache: 'no-store' });
+        const res = await fetch('/api/status' + KEYQ, { cache: 'no-store' });
         if (!res.ok) return;
         const d = await res.json();
 
@@ -248,7 +258,9 @@ export function mulaiWeb({
 
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
-  }).listen(port, () => console.log(`🌐 Web APK Real-Time aktif di port ${port}`));
+  });
+  server.on('error', (e) => console.error('[web] server error:', e?.message));
+  server.listen(port, () => console.log(`🌐 Web APK Real-Time aktif di port ${port}`));
 }
 
 export default mulaiWeb;
