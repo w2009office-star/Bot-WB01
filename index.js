@@ -13,6 +13,7 @@ import { PREMIUM_COMMANDS, PREMIUM_PACKAGES, LIMIT_EXEMPT_COMMANDS, ensureUserRe
 import { GAME_COMMANDS, handleGameInput, handleGameCommand } from './handler.js';
 import { NAZE_COMMANDS, handleNazeCommand, handleNazeQuizInput } from './naze_api.js';
 import { belajarDariPesan, hintPengguna, ringkasIngatan } from './ai_memory.js';
+import './probe.js'; // diagnostik sementara: catat struktur stiker bersuara & View Once (matikan: PROBE=off)
 import { DOWNLOAD_COMMANDS, DOWNLOAD_MENU, handleDownloadCommand, handleDirectUrlAutoDownload, fetchWithTimeout, fetchBuffer, extractUrl, mediaBufferToWebpSticker, videoBufferToLoopingSound, createBratSticker, urlOrTextToWebpSticker, extractAndDownloadViewOnce, cacheViewOnce, sendNativeInteractiveButtons, panggilServerAISatSet, getAnimeImageUrl } from './engines.js';
 
 // --- filter log sesi Signal (berisi kunci privat) ---
@@ -1023,6 +1024,7 @@ function extractIncomingTextAndButton(msg) {
 
 async function prosesSatuPesan(sock, msg) {
   try {
+    if (!msg.message && msg.messageStubType === 2 && !msg.key.fromMe) console.log(`[msg] pesan belum bisa didekripsi (CIPHERTEXT) id=${String(msg.key.id).slice(0, 8)} param=${String(msg.messageStubParameters?.[0] || '-').slice(0, 60)}`);
     if (!msg.message || msg.key.fromMe) return;
     const jid = msg.key.remoteJid;
     if (!jid || jid === 'status@broadcast') return;
