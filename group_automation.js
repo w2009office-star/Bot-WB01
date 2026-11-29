@@ -1,4 +1,4 @@
-import { DOWNLOAD_COMMANDS, fetchWithTimeout, sendNativeInteractiveButtons, panggilServerAISatSet } from './engines.js';
+import { DOWNLOAD_COMMANDS, fetchWithTimeout, sendNativeInteractiveButtons, panggilServerAISatSet, cleanAI } from './engines.js';
 
 export const GROUP_SECURITY_COMMANDS = [
   'antilink', 'antivirtek', 'antibug', 'antitoxic', 'antispam', 'antitagstatus',
@@ -335,10 +335,11 @@ const formatWelcomeTemplate = (tpl, { userTag, groupName, groupDesc, memberCount
   });
 
 async function askAIWithFallback(prompt, systemInstruction, { minLength = 12 } = {}) {
-  const usable = (t) => typeof t === 'string' && t.trim().length >= minLength && !/<!doctype|<html/i.test(t);
+  // cleanAI membuang "pikiran" model yang bocor (mis. "1. Analyze the Request...") sehingga tidak ikut terkirim ke grup
+  const usable = (t) => { const c = cleanAI(t); return typeof c === 'string' && c.trim().length >= minLength && !/<!doctype|<html/i.test(c); };
   try {
     const primary = await panggilServerAISatSet(prompt, systemInstruction);
-    if (usable(primary)) return primary.trim();
+    if (usable(primary)) return cleanAI(primary).trim();
   } catch (e) {
     logErr('AI utama', e);
   }
@@ -346,7 +347,7 @@ async function askAIWithFallback(prompt, systemInstruction, { minLength = 12 } =
     const combined = `${String(systemInstruction).slice(0, 900)}\n\n${String(prompt).slice(-1800)}`;
     const res = await fetchWithTimeout(`https://text.pollinations.ai/${encodeURIComponent(combined)}?model=openai`, { headers: { 'User-Agent': 'WHUXEN-BOT/1.0' } }, 15000);
     const txt = res?.ok ? await res.text() : '';
-    if (usable(txt)) return txt.trim();
+    if (usable(txt)) return cleanAI(txt).trim();
   } catch (e) {
     logErr('AI cadangan', e);
   }
