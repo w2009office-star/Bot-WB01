@@ -1005,28 +1005,33 @@ export function cacheViewOnce(msg) {
     if (!voEnabled() || !msg?.message || !msg.key?.id) return;
     const { type, media, viaWrapper } = unwrapViewOnce(msg.message);
     if (!type || !(viaWrapper || media?.viewOnce)) return;
-    if (Number(media.fileLength || 0) > VO_MAX_ITEM_BYTES) return;
     const id = msg.key.id;
+    const tag = `id=${String(id).slice(0, 8)} tipe=${type} kunciMedia=${media.mediaKey?.length || 0}B url=${media.url ? 'ada' : 'tidak'} directPath=${media.directPath ? 'ada' : 'tidak'} ukuran=${media.fileLength ?? '?'}`;
+    if (Number(media.fileLength || 0) > VO_MAX_ITEM_BYTES) { console.log(`[rvo] View Once terlalu besar, dilewati: ${tag}`); return; }
     downloadMediaBuffer(media, type, VO_MAX_ITEM_BYTES)
       .then((buffer) => {
-        if (buffer.length < 100) return;
+        if (buffer.length < 100) { console.log(`[rvo] unduhan terlalu kecil (${buffer.length}B): ${tag}`); return; }
         voCache.set(id, { type, buffer, caption: media.caption || '', mimetype: media.mimetype || '', t: Date.now() });
         voPrune();
+        console.log(`[rvo] View Once tersimpan ${buffer.length}B: ${tag}`);
       })
-      .catch(() => {});
+      .catch((e) => console.log(`[rvo] View Once GAGAL diunduh (${String(e?.message || e).slice(0, 80)}): ${tag}`));
   } catch {}
 }
 
 export async function extractAndDownloadViewOnce(quotedMessage, stanzaId = '') {
   voPrune();
   const hit = stanzaId && voCache.get(stanzaId);
+  console.log(`[rvo] .rvo dipakai: stanzaId=${String(stanzaId || '-').slice(0, 8)} cocokCache=${Boolean(hit)} isiCache=${voCache.size} [${[...voCache.keys()].slice(-5).map((k) => String(k).slice(0, 8)).join(',')}] kutipan=[${Object.keys(quotedMessage || {}).join(',')}]`);
   if (hit) return { type: hit.type, buffer: hit.buffer, caption: hit.caption, mimetype: hit.mimetype };
   try {
     const { type, media } = unwrapViewOnce(quotedMessage);
-    if (!type || !media) return null;
+    if (!type || !media) { console.log('[rvo] kutipan tidak berisi media yang dikenal'); return null; }
+    console.log(`[rvo] coba unduh dari kutipan: tipe=${type} kunciMedia=${media.mediaKey?.length || 0}B url=${media.url ? 'ada' : 'tidak'} directPath=${media.directPath ? 'ada' : 'tidak'}`);
     const buffer = await downloadMediaBuffer(media, type);
     return buffer.length ? { type, buffer, caption: media.caption || '', mimetype: media.mimetype || '' } : null;
-  } catch {
+  } catch (e) {
+    console.log(`[rvo] unduh dari kutipan gagal: ${String(e?.message || e).slice(0, 100)}`);
     return null;
   }
 }
