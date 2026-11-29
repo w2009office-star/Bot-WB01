@@ -7,7 +7,7 @@ export const PREMIUM_COMMANDS = ['limit', 'ceklimit', 'premium', 'belipremium', 
 
 const DAILY_FREE_LIMIT = 15;
 const DANA_NUMBER = process.env.DANA_NUMBER || '';
-const OWNER_NUMBER = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
+const OWNER_NUMBER = (process.env.OWNER_NUMBER || process.env.PHONE_NUMBER || '').replace(/\D/g, ''); // sama dengan index.js: jika OWNER_NUMBER kosong pakai PHONE_NUMBER
 const OWNER_JID = OWNER_NUMBER && `${OWNER_NUMBER}@s.whatsapp.net`;
 const REVIEW_TTL = 24 * 60 * 60 * 1000; // bukti menunggu cek owner maks 24 jam
 const PAKASIR_SLUG = process.env.PAKASIR_SLUG || '';
