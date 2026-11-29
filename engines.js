@@ -295,8 +295,8 @@ function ytErrorHint(raw = lastYtError) {
   if (!e) return '';
   if (/tidak terpasang/i.test(e)) return 'yt-dlp belum terpasang di server.';
   if (/sign in to confirm|not a bot|login required|cookies/i.test(e)) return COOKIES_SRC
-    ? 'Cookies YouTube kedaluwarsa. Export ulang cookies.txt dari browser yang login (akun cadangan) lalu ganti file `YTDLP_COOKIES`.'
-    : 'YouTube meminta login (bot check). Isi `YTDLP_COOKIES=./cookies.txt` dan/atau `YTDLP_PROXY` (IP residensial).';
+    ? 'Cookies YouTube kedaluwarsa. Owner: export ulang cookies.txt dari browser yang login (akun cadangan) lalu perbarui `YTDLP_COOKIES_B64` di Railway.'
+    : 'YouTube sedang memblokir server bot (bot check). Coba lagi nanti. Owner: isi variabel Railway `YTDLP_COOKIES_B64` (cookies.txt akun cadangan, base64) dan/atau `YTDLP_PROXY` (IP residensial). Jangan taruh cookies.txt di repo GitHub.';
   if (/proxy|tunnel|407|connection refused|unable to connect|name resolution/i.test(e)) return 'Proxy gagal / salah format. Cek `YTDLP_PROXY=http://user:pass@ip:port`.';
   if (/confirm your age|age[- ]restricted|inappropriate/i.test(e)) return 'Video dibatasi usia (butuh cookies akun).';
   if (/private|members-only|membership/i.test(e)) return 'Video privat / khusus member.';
@@ -886,6 +886,36 @@ export async function videoBufferToVoiceNote(buffer, maxSec = 10) {
   }
 }
 
+// .saudio: video → satu pesan video pendek yang berulang (gaya GIF/stiker) dengan suara tetap menyatu di dalamnya.
+// H.264 baseline + AAC + faststart agar diputar semua HP; tanpa suara jika video asal memang tanpa audio.
+async function hasAudioStream(file) {
+  try { await execFileAsync('ffmpeg', ['-hide_banner', '-i', file], { timeout: 15000 }); return false; }
+  catch (e) { return /Stream #\d+:\d+.*Audio:/.test(String(e?.stderr || '')); } // ffmpeg -i tanpa output selalu "error", infonya ada di stderr
+}
+export async function videoBufferToLoopingSound(buffer, maxSec = 8) {
+  const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const inPath = path.join(os.tmpdir(), `sa_${id}.mp4`);
+  const outPath = path.join(os.tmpdir(), `sa_${id}_out.mp4`);
+  try {
+    await fsPromises.writeFile(inPath, buffer);
+    const hasAudio = await hasAudioStream(inPath);
+    await execFileAsync('ffmpeg', [
+      '-y', '-i', inPath, '-t', String(maxSec),
+      '-map', '0:v:0', ...(hasAudio ? ['-map', '0:a:0'] : ['-an']),
+      '-vf', 'scale=512:512:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=24,format=yuv420p',
+      '-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.1', '-preset', 'veryfast', '-crf', '27',
+      ...(hasAudio ? ['-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-ac', '2'] : []),
+      '-movflags', '+faststart', outPath,
+    ], { timeout: 90000 });
+    const out = await fsPromises.readFile(outPath);
+    return out.length > 1024 ? { buffer: out, hasAudio } : null;
+  } catch {
+    return null;
+  } finally {
+    await Promise.all([inPath, outPath].map((f) => fsPromises.unlink(f).catch(() => {})));
+  }
+}
+
 export async function mediaBufferToWebpSticker(buffer, isVideo = false) {
   const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const inPath = path.join(os.tmpdir(), `in_${id}.${isVideo ? 'mp4' : 'png'}`);
@@ -921,20 +951,81 @@ export async function urlOrTextToWebpSticker(input) {
   }
 }
 
-export async function extractAndDownloadViewOnce(quotedMessage) {
+/* ── View Once: WhatsApp kini sering TIDAK menyertakan isi media pada pesan yang dibalas (kunci media kosong),
+   jadi .rvo gagal. Solusinya: saat pesan View Once masuk ke bot, isinya diunduh sebentar ke memori (bukan disk)
+   dan dicari lewat id pesan ketika .rvo dipakai. Otomatis terhapus setelah 30 menit. Matikan dengan RVO_CACHE=off. ── */
+const VO_TTL = 30 * 60 * 1000;
+const VO_MAX_ITEMS = 12;
+const VO_MAX_ITEM_BYTES = 25 * MB;
+const VO_MAX_TOTAL_BYTES = 60 * MB;
+const voCache = new Map(); // id pesan → { type, buffer, caption, mimetype, t }
+const voEnabled = () => !/^(off|0|false|no)$/i.test(String(process.env.RVO_CACHE || 'on').trim());
+
+function voPrune() {
+  const now = Date.now();
+  for (const [k, v] of voCache) if (now - v.t > VO_TTL) voCache.delete(k);
+  let total = [...voCache.values()].reduce((a, v) => a + v.buffer.length, 0);
+  while (voCache.size > VO_MAX_ITEMS || total > VO_MAX_TOTAL_BYTES) {
+    const k = voCache.keys().next().value;
+    if (k === undefined) break;
+    total -= voCache.get(k).buffer.length;
+    voCache.delete(k);
+  }
+}
+
+// Cari isi media di dalam pesan; `viaWrapper` true bila dibungkus View Once
+function unwrapViewOnce(raw) {
+  let m = raw || {};
+  let viaWrapper = false;
+  for (let i = 0; i < 5; i++) {
+    const w = m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message;
+    if (w) { m = w; viaWrapper = true; continue; }
+    const n = m.ephemeralMessage?.message || m.documentWithCaptionMessage?.message;
+    if (!n) break;
+    m = n;
+  }
+  const type = m.imageMessage ? 'image' : m.videoMessage ? 'video' : m.audioMessage ? 'audio' : null;
+  return { m, type, media: type ? m[`${type}Message`] : null, viaWrapper };
+}
+
+async function downloadMediaBuffer(media, type, maxBytes = Infinity) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of await downloadContentFromMessage(media, type)) {
+    size += chunk.length;
+    if (size > maxBytes) throw new Error('media terlalu besar');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+// Dipanggil untuk setiap pesan masuk (tanpa await). Hanya menyimpan pesan View Once; pesan biasa diabaikan.
+export function cacheViewOnce(msg) {
   try {
-    let m = quotedMessage || {};
-    for (let i = 0; i < 4; i++) {
-      const next = m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message || m.ephemeralMessage?.message;
-      if (!next) break;
-      m = next;
-    }
-    const type = m.imageMessage ? 'image' : m.videoMessage ? 'video' : m.audioMessage ? 'audio' : null;
-    if (!type) return null;
-    const media = m[`${type}Message`];
-    const chunks = [];
-    for await (const chunk of await downloadContentFromMessage(media, type)) chunks.push(chunk);
-    return { type, buffer: Buffer.concat(chunks), caption: media.caption || '' };
+    if (!voEnabled() || !msg?.message || !msg.key?.id) return;
+    const { type, media, viaWrapper } = unwrapViewOnce(msg.message);
+    if (!type || !(viaWrapper || media?.viewOnce)) return;
+    if (Number(media.fileLength || 0) > VO_MAX_ITEM_BYTES) return;
+    const id = msg.key.id;
+    downloadMediaBuffer(media, type, VO_MAX_ITEM_BYTES)
+      .then((buffer) => {
+        if (buffer.length < 100) return;
+        voCache.set(id, { type, buffer, caption: media.caption || '', mimetype: media.mimetype || '', t: Date.now() });
+        voPrune();
+      })
+      .catch(() => {});
+  } catch {}
+}
+
+export async function extractAndDownloadViewOnce(quotedMessage, stanzaId = '') {
+  voPrune();
+  const hit = stanzaId && voCache.get(stanzaId);
+  if (hit) return { type: hit.type, buffer: hit.buffer, caption: hit.caption, mimetype: hit.mimetype };
+  try {
+    const { type, media } = unwrapViewOnce(quotedMessage);
+    if (!type || !media) return null;
+    const buffer = await downloadMediaBuffer(media, type);
+    return buffer.length ? { type, buffer, caption: media.caption || '', mimetype: media.mimetype || '' } : null;
   } catch {
     return null;
   }
