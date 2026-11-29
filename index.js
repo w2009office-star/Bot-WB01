@@ -12,7 +12,8 @@ import { ALL_GROUP_COMMANDS, GROUP_AUTO_ONLY_COMMANDS, GROUP_SECURITY_MENU, isSe
 import { PREMIUM_COMMANDS, PREMIUM_PACKAGES, LIMIT_EXEMPT_COMMANDS, ensureUserRecord, isUserPremium, formatRemainingTime, checkAndConsumeDailyLimit, handlePremiumCommand, startPremiumAndQrisWatcher, handlePremiumProofText } from './premium_limit.js';
 import { GAME_COMMANDS, handleGameInput, handleGameCommand } from './handler.js';
 import { NAZE_COMMANDS, handleNazeCommand, handleNazeQuizInput } from './naze_api.js';
-import { DOWNLOAD_COMMANDS, DOWNLOAD_MENU, handleDownloadCommand, handleDirectUrlAutoDownload, fetchWithTimeout, fetchBuffer, extractUrl, mediaBufferToWebpSticker, videoBufferToVoiceNote, createBratSticker, urlOrTextToWebpSticker, extractAndDownloadViewOnce, sendNativeInteractiveButtons, panggilServerAISatSet, getAnimeImageUrl } from './engines.js';
+import { belajarDariPesan, hintPengguna, ringkasIngatan } from './ai_memory.js';
+import { DOWNLOAD_COMMANDS, DOWNLOAD_MENU, handleDownloadCommand, handleDirectUrlAutoDownload, fetchWithTimeout, fetchBuffer, extractUrl, mediaBufferToWebpSticker, videoBufferToLoopingSound, createBratSticker, urlOrTextToWebpSticker, extractAndDownloadViewOnce, cacheViewOnce, sendNativeInteractiveButtons, panggilServerAISatSet, getAnimeImageUrl } from './engines.js';
 
 // --- filter log sesi Signal (berisi kunci privat) ---
 const _noisy = /^(Closing session|Opening session|Removing old closed session|Migrating session|Session already (closed|open)|Closing open session|Failed to decrypt message with any known session|Session error:)/;
@@ -213,11 +214,16 @@ async function triggerAutoCipherHeal(jid = '', reason = 'Bad MAC / Decryption Fa
   try { await repairSignalSessionForJid(jid, reason); } finally { setTimeout(() => { cipherRepairLock = false; }, 4000); }
 }
 
+// Perintah menu ditangani handleMenuCommand; sisanya oleh H (index.js) atau modul terkait
+const isCommandHandled = (cmd) => H.has(cmd) || cmd === 'menu' || cmd === 'help' || cmd === 'allmenu' || cmd in SUB_MENU
+  || GAME_COMMANDS.includes(cmd) || ALL_GROUP_COMMANDS.includes(cmd) || PREMIUM_COMMANDS.includes(cmd) || DOWNLOAD_COMMANDS.includes(cmd);
+
 async function jalankanAuditFiturRealTime(manual = false) {
   const n = ALL_COMMANDS_SET.size;
+  const broken = [...ALL_COMMANDS_SET].filter((cmd) => !isCommandHandled(cmd));
   dbMemory.healthReport = {
     lastChecked: new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }),
-    summary: `${n}/${n} Fitur VALID & Modular Aktif`,
+    summary: broken.length ? `${n - broken.length}/${n} fitur valid — TANPA HANDLER: ${broken.slice(0, 15).join(', ')}` : `${n}/${n} Fitur VALID & Modular Aktif`,
     details: {
       'Group Security & Auto': `✅ ${ALL_GROUP_COMMANDS.length} Perintah Aktif`,
       'Download Engine': `✅ ${DOWNLOAD_COMMANDS.length} Perintah Aktif`,
@@ -498,20 +504,45 @@ const newId = () => Math.random().toString(36).slice(2, 8);
 const digitsOf = (j) => String(j || '').split(':')[0].split('@')[0].replace(/\D/g, '');
 const store = () => { dbMemory.aiGroups ||= {}; dbMemory.groupReqs ||= {}; return dbMemory; };
 
-// Riwayat percakapan singkat (6 giliran, kedaluwarsa 3 jam) agar AI paham konteks
+// Riwayat percakapan (8 giliran, kedaluwarsa 24 jam, tersimpan di memory.json sehingga tidak hilang saat bot restart)
+const AI_HIST_TTL = 24 * 3600000;
+const AI_HIST_MAX_CHARS = 3500; // batas panjang riwayat di prompt (penyedia cadangan memakai URL, jadi tidak boleh terlalu panjang)
+let aiSaveTimer = null;
+function saveAiMemorySoon() {
+  if (aiSaveTimer) return;
+  aiSaveTimer = setTimeout(() => {
+    aiSaveTimer = null;
+    const now = Date.now();
+    dbMemory.aiChats = Object.fromEntries([...aiHist].filter(([, v]) => now - v.t < AI_HIST_TTL).sort((x, y) => y[1].t - x[1].t).slice(0, 200));
+    saveMemory();
+  }, 20000);
+  aiSaveTimer.unref?.();
+}
+function restoreAiHistory() {
+  const now = Date.now();
+  for (const [k, v] of Object.entries(dbMemory.aiChats || {})) if (Array.isArray(v?.h) && now - v.t < AI_HIST_TTL && !aiHist.has(k)) aiHist.set(k, v);
+}
 function histPrompt(key, who, text) {
   const now = Date.now();
   let st = aiHist.get(key);
-  if (!st || now - st.t > 3 * 3600000) st = { t: now, h: [] };
+  if (!st || now - st.t > AI_HIST_TTL) st = { t: now, h: [] };
   st.t = now;
-  const transcript = st.h.map(([r, t]) => `${r}: ${t}`).join('\n');
+  const lines = [];
+  let total = 0;
+  for (let i = st.h.length - 1; i >= 0; i--) { // ambil dari yang terbaru sampai batas panjang
+    const line = `${st.h[i][0]}: ${st.h[i][1]}`;
+    if (total + line.length > AI_HIST_MAX_CHARS) break;
+    total += line.length + 1;
+    lines.unshift(line);
+  }
   aiHist.set(key, st);
-  if (aiHist.size > 600) for (const [k, v] of aiHist) if (now - v.t > 3 * 3600000) aiHist.delete(k);
-  return { st, prompt: `${transcript ? `${transcript}\n` : ''}${who}: ${String(text).slice(0, 500)}\nBot:` };
+  if (aiHist.size > 600) for (const [k, v] of aiHist) if (now - v.t > AI_HIST_TTL) aiHist.delete(k);
+  return { st, prompt: `${lines.length ? `${lines.join('\n')}\n` : ''}${who}: ${String(text).slice(0, 500)}\nBot:` };
 }
 function histPush(st, who, text, out) {
-  st.h.push([who, String(text).slice(0, 300)], ['Bot', String(out).slice(0, 300)]);
-  if (st.h.length > 12) st.h.splice(0, st.h.length - 12);
+  st.h.push([who, String(text).slice(0, 260)], ['Bot', String(out).slice(0, 260)]);
+  if (st.h.length > 16) st.h.splice(0, st.h.length - 16);
+  saveAiMemorySoon();
 }
 
 // Kirim ke owner dengan tombol Setujui / Tolak (jatuh ke teks jika tombol tidak tampil)
@@ -603,9 +634,11 @@ async function maybeGroupAI(c) {
   groupAiAt.set(jid, now);
   if (groupAiAt.size > 500) for (const [k, t] of groupAiAt) if (now - t > 60000) groupAiAt.delete(k);
   const who = pushName || 'Member';
+  const u = ensureUserRecord(dbMemory, c.senderNum);
+  if (belajarDariPesan(u, rawText)) saveAiMemorySoon();
   const { st, prompt } = histPrompt(jid, who, rawText);
   sock.sendPresenceUpdate('composing', jid).catch(() => {});
-  const out = await askAI(prompt, `${AI_PERSONA()} Kamu sedang berada di grup WhatsApp, balas ringkas (maks 3 kalimat) dan relevan dengan pesan terakhir.`);
+  const out = await askAI(prompt, `${AI_PERSONA()} Kamu sedang berada di grup WhatsApp, balas ringkas (maks 3 kalimat) dan relevan dengan pesan terakhir. ${hintPengguna(u, who)}`.trim());
   sock.sendPresenceUpdate('paused', jid).catch(() => {});
   if (!out) return false;
   histPush(st, who, rawText, out);
@@ -728,8 +761,14 @@ on(['selftest', 'cekfitur', 'autorepair'], async ({ jid, reply }) => {
 /* ── AI & memori ── */
 const CODER = 'Kamu programmer senior. Jawab dengan kode ringkas dan benar dalam blok kode, penjelasan singkat Bahasa Indonesia.';
 on(MENU_CATEGORIES.AI, async ({ cmd, param, reply }) => reply(param ? (await askAI(param, ['kode', 'coding'].includes(cmd) ? CODER : AI_PERSONA())) || '⏳ Server AI sibuk, coba ulangi.' : `⚠️ Contoh: \`.${cmd} jelaskan cara kerja AI\``));
-on('memori', ({ senderNum, reply }) => { const f = dbMemory.users[senderNum]?.facts || []; return reply(f.length ? `🧠 *Ingatan:*\n• ${f.join('\n• ')}` : '🧠 Memori kosong.'); });
-on('resetmemori', async ({ senderNum, reply }) => { if (dbMemory.users[senderNum]) dbMemory.users[senderNum].facts = []; await saveMemory(); return reply('✅ Memori direset.'); });
+on('memori', ({ senderNum, reply }) => { const t = ringkasIngatan(dbMemory.users[senderNum]); return reply(t ? `🧠 *Yang kuingat tentangmu:*\n${t}\n\n_Hapus dengan_ \`.resetmemori\`` : '🧠 Memori masih kosong. Ceritakan dirimu saat ngobrol, mis. "namaku ..." atau "aku suka ...".'); });
+on('resetmemori', async ({ senderNum, jid, reply }) => {
+  const u = dbMemory.users[senderNum];
+  if (u) { u.facts = []; delete u.gaya; }
+  if (!jid.endsWith('@g.us')) { aiHist.delete(jid); if (dbMemory.aiChats) delete dbMemory.aiChats[jid]; } // riwayat grup milik bersama, tidak dihapus oleh satu anggota
+  await saveMemory();
+  return reply('✅ Ingatan tentangmu' + (jid.endsWith('@g.us') ? '' : ' dan riwayat obrolan ini') + ' sudah dihapus.');
+});
 
 /* ── Pencarian ── */
 on(['setlokasi', 'lokasi'], async (c) => {
@@ -770,18 +809,16 @@ on(MENU_CATEGORIES.ANIME, async ({ cmd, reply, send }) => {
 });
 
 /* ── Stiker & logo ── */
-// .saudio: video → stiker animasi + audio sebagai pesan suara pendamping. Video panjang otomatis dipotong 6 detik (stiker & audio sama panjang).
-// Catatan: ini BUKAN stiker bersuara asli WhatsApp (format pesannya belum didukung Baileys).
+// .saudio: video → SATU pesan video pendek yang berulang (gaya GIF/stiker) dengan suara menyatu di dalamnya (ketuk untuk membunyikan).
+// Maks 8 detik. Jika video asal tanpa suara, hasilnya tetap video berulang tanpa suara.
 on('saudio', async (c) => {
   const q = unwrapMessageContent(QUOTED(c));
   const vid = c.unwrapped.videoMessage || q.videoMessage;
-  if (!vid) return c.reply('⚠️ Balas video (atau kirim video) dengan `.saudio`.\n_Hasil: stiker animasi + audio pendamping (bukan stiker bersuara asli)._');
-  const buf = await downloadBuffer(vid, 'video');
-  const [webp, voice] = await Promise.all([mediaBufferToWebpSticker(buf, true), videoBufferToVoiceNote(buf, 6)]);
-  if (!webp) return c.reply('⚠️ Gagal membuat stiker dari video itu. Coba video lain.');
-  await c.send({ sticker: webp });
-  if (voice) await c.sock.sendMessage(c.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: c.msg });
-  else await c.reply('ℹ️ Video ini tidak punya suara, jadi hanya stikernya yang dikirim.');
+  if (!vid) return c.reply('⚠️ Balas video (atau kirim video) dengan `.saudio`.\n_Hasil: 1 video pendek berulang yang bisa dibunyikan, seperti stiker bersuara._');
+  const r = await videoBufferToLoopingSound(await downloadBuffer(vid, 'video'), 8);
+  if (!r) return c.reply('⚠️ Gagal memproses video itu. Coba video lain.');
+  await c.send({ video: r.buffer, mimetype: 'video/mp4', gifPlayback: true });
+  if (!r.hasAudio) await c.reply('ℹ️ Video ini tidak punya suara, jadi hanya gambarnya yang berulang.');
 });
 
 on(['sticker', 'stiker', 's'], async (c) => {
@@ -793,17 +830,20 @@ on(['sticker', 'stiker', 's'], async (c) => {
   else if (c.param) webp = await urlOrTextToWebpSticker(c.param);
   return webp ? c.send({ sticker: webp }) : c.reply('⚠️ Kirim/balas gambar atau video dengan `.s`');
 });
-on(['brat', 'bratvid', 'bratvideo'], async ({ cmd, param, send }) => { const w = await createBratSticker(param || 'brat', cmd !== 'brat'); if (w) await send({ sticker: w }); });
-on(['ttp', 'attp', 'qc'], async ({ param, send }) => { const w = await urlOrTextToWebpSticker(param); if (w) await send({ sticker: w }); }, { usage: 'teks' });
+on(['brat', 'bratvid', 'bratvideo'], async ({ cmd, param, send, reply }) => { const w = await createBratSticker(param || 'brat', cmd !== 'brat'); if (w) await send({ sticker: w }); else await reply('❌ Gagal membuat stiker brat (server pembuat sedang bermasalah). Coba lagi nanti.'); });
+on(['ttp', 'attp', 'qc'], async ({ param, send, reply }) => { const w = await urlOrTextToWebpSticker(param); if (w) await send({ sticker: w }); else await reply('❌ Gagal membuat stiker. Coba lagi nanti atau gunakan teks/link yang lebih pendek.'); }, { usage: 'teks' });
 on(['animasi', 'linkvideo'], ({ param, send }) => send({ image: { url: shot(extractUrl(param) || `https://dummyimage.com/800x450/0f172a/38bdf8.png&text=${encodeURIComponent(param || 'HD')}`) }, caption: '✨ Visual HD' }));
 on(['font', 'fancy'], ({ param, reply }) => reply(FONT_MAPS.map((f, i) => `${i + 1}. ${f(param)}`).join('\n')), { usage: 'teks' });
 on(Object.keys(LOGO), ({ cmd, param, send }) => send({ image: { url: `https://dummyimage.com/800x400/${LOGO[cmd]}.png&text=${encodeURIComponent(param)}` } }), { usage: 'WHUXEN' });
 
 /* ── Tools ── */
 on(['rvo', 'rvop', 'vv'], async (c) => {
-  const vo = await extractAndDownloadViewOnce(QUOTED(c));
-  if (!vo?.buffer) return c.reply('⚠️ Balas pesan View Once dengan `.rvo`');
-  return c.sock.sendMessage(c.cmd === 'rvop' ? c.rawParticipant : c.jid, vo.type === 'audio' ? { audio: vo.buffer, mimetype: 'audio/mpeg', ptt: true } : { [vo.type]: vo.buffer, caption: `👁️ RVO\n${vo.caption}` });
+  const quoted = QUOTED(c);
+  if (!quoted) return c.reply('⚠️ Balas (reply) pesan View Once dengan `.rvo`');
+  const vo = await extractAndDownloadViewOnce(quoted, c.unwrapped.extendedTextMessage?.contextInfo?.stanzaId);
+  if (!vo?.buffer) return c.reply('❌ Isi View Once itu tidak bisa diambil. WhatsApp tidak mengirim isinya lewat balasan, jadi bot hanya bisa membukanya jika pesan itu masuk saat bot online (maks 30 menit lalu). Kirim ulang View Once-nya lalu langsung balas dengan `.rvo`.');
+  const to = c.cmd === 'rvop' ? c.rawParticipant : c.jid;
+  return c.sock.sendMessage(to, vo.type === 'audio' ? { audio: vo.buffer, mimetype: vo.mimetype || 'audio/ogg; codecs=opus', ptt: true } : { [vo.type]: vo.buffer, caption: `👁️ RVO\n${vo.caption}`.trim() });
 });
 on('hitung', ({ param, reply }) => { const r = safeEvaluateMath(param); return reply(r === null ? '⚠️ Format perhitungan tidak valid. Contoh: `.hitung (25 + 15) * 2`' : `🧮 *${param}* = *${r}*`); }, { usage: '(25 + 15) * 2' });
 on('catat', async ({ jid, param, reply }) => { (dbMemory.notes[jid] ||= []).push(param); await saveMemory(); return reply('📝 Tersimpan!'); }, { usage: 'beli susu' });
@@ -986,6 +1026,7 @@ async function prosesSatuPesan(sock, msg) {
     if (!msg.message || msg.key.fromMe) return;
     const jid = msg.key.remoteJid;
     if (!jid || jid === 'status@broadcast') return;
+    cacheViewOnce(msg); // simpan sebentar isi pesan View Once di memori agar .rvo bisa membukanya
     if (dbMemory.botSettings.autoread) sock.readMessages([msg.key]).catch(() => {});
 
     const isGroup = jid.endsWith('@g.us');
@@ -1038,21 +1079,24 @@ async function prosesSatuPesan(sock, msg) {
     const args = (/^[.!/#]/.test(rawText) ? rawText.slice(1).trim() : rawText).split(/\s+/);
     const cmd = args[0].toLowerCase();
     const param = args.slice(1).join(' ').trim();
+    // Di grup, kata biasa ("happy", "link", "ai"...) tidak boleh dianggap perintah: wajib berawalan titik, kecuali berasal dari tombol menu.
+    const viaButton = Boolean(unwrapped.interactiveResponseMessage || unwrapped.buttonsResponseMessage || unwrapped.templateButtonReplyMessage || unwrapped.listResponseMessage);
+    const isCmd = ALL_COMMANDS_SET.has(cmd) && (!isGroup || /^[.!/#]/.test(rawText) || viaButton);
     const typing = () => { if (dbMemory.botSettings.autotyping) sock.sendPresenceUpdate('composing', jid).catch(() => {}); };
 
     // Link grup di chat pribadi → ajukan aktivasi bot (owner: langsung disetujui)
-    if (!isGroup && !ALL_COMMANDS_SET.has(cmd)) {
+    if (!isGroup && !isCmd) {
       const gl = rawText.match(GROUP_LINK_RE);
       if (gl) { await handleGroupLinkRequest(c, gl[1]); return; }
     }
 
     // Anti-spam per pengguna: tolak perintah yang datang terlalu cepat (owner bebas)
-    if (!isOwner && (ALL_COMMANDS_SET.has(cmd) || (/^[.!/#]/.test(rawText) && NAZE_SET.has(cmd)))) {
+    if (!isOwner && (isCmd || (/^[.!/#]/.test(rawText) && NAZE_SET.has(cmd)))) {
       const w = cooldownWait(senderNum, cmd);
       if (w > 0) { const note = cooldownNotice(senderNum, w); if (note) await reply(note); return; }
     }
 
-    if (!ALL_COMMANDS_SET.has(cmd)) {
+    if (!isCmd) {
       const directUrl = extractUrl(rawText);
       if (directUrl) {
         if (!(await limit('autodownload')).allowed) return;
@@ -1061,7 +1105,7 @@ async function prosesSatuPesan(sock, msg) {
       }
     }
 
-    if (ALL_COMMANDS_SET.has(cmd)) {
+    if (isCmd) {
       if (!(await limit(cmd)).allowed) return;
       typing();
       const cc = { ...c, cmd, param, args };
@@ -1094,8 +1138,10 @@ async function prosesSatuPesan(sock, msg) {
       return;
     }
     if (!(await limit('chat_ai')).allowed) return;
+    const aiUser = ensureUserRecord(dbMemory, senderNum);
+    if (belajarDariPesan(aiUser, rawText)) saveAiMemorySoon();
     const { st, prompt } = histPrompt(jid, pushName || 'Pengguna', rawText);
-    const ai = await askAI(prompt, AI_PERSONA());
+    const ai = await askAI(prompt, `${AI_PERSONA()} ${hintPengguna(aiUser, pushName)}`.trim());
     if (ai) { histPush(st, pushName || 'Pengguna', rawText, ai); await reply(ai); }
   } catch (err) {
     const m = err?.message || 'Error';
@@ -1117,6 +1163,7 @@ function scheduleReconnect(delayMs = 3000) {
 
 async function start() {
   await loadMemory();
+  restoreAiHistory();
   await jalankanEvolusiMandiri(false);
   await restoreAuthFromGitHub(AUTH_DIR);
 
