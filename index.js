@@ -405,7 +405,7 @@ async function sendHelpFor(c, raw) {
   return c.reply([
     `*📖 BANTUAN • .${name}*`,
     g ? `> Kelompok: ${g.icon} ${g.title}` : null,
-    usage ? `> Contoh: \`${usage}\`` : null,
+    usage ? `> Contoh: \`.${name} ${usage}\`` : null,
     desc ? `> ${desc.replace(/[*│•`]/g, '').trim()}` : null,
     '',
     '_Semua fitur: .allmenu_',
@@ -783,7 +783,7 @@ on('saudio', async (c) => {
   await c.send({ sticker: webp });
   if (voice) await c.sock.sendMessage(c.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: c.msg });
   else await c.reply('ℹ️ Video ini tidak punya suara, jadi hanya stikernya yang dikirim.');
-}, { usage: 'balas video dengan .saudio' });
+});
 
 on(['sticker', 'stiker', 's'], async (c) => {
   const q = unwrapMessageContent(QUOTED(c));
@@ -824,7 +824,7 @@ on('grupsetuju', async (c) => {
   clearTimeout(pendingLeave.get(id)); pendingLeave.delete(id);
   const ok = await approveGroup(c.sock, req, c.reply);
   if (ok) { delete store().groupReqs[id]; await saveMemory(); }
-}, { usage: '.grupsetuju <id>' });
+}, { usage: '<id>' });
 on('gruptolak', async (c) => {
   if (!c.isOwner) return c.reply('🔒 Perintah ini khusus owner.');
   const id = String(c.param || '').trim().split(/\s+/)[0];
@@ -838,7 +838,7 @@ on('gruptolak', async (c) => {
     await c.sock.groupLeave(req.gjid).catch(() => {});
   }
   return c.reply(`🚫 Permintaan untuk *${req.name}* ditolak${req.type === 'added' ? ' dan bot keluar dari grup' : ''}.`);
-}, { usage: '.gruptolak <id>' });
+}, { usage: '<id>' });
 on('aktifkanbot', async (c) => {
   if (!c.jid.endsWith('@g.us')) return c.reply('⚠️ Perintah ini dipakai di dalam grup.');
   if (!c.isOwner) return c.reply('🔒 Hanya owner yang bisa mengaktifkan bot di grup. Kirim link grup ke chat pribadi bot untuk mengajukan.');
@@ -887,7 +887,7 @@ on('sari', async (c) => {
     return reply(out || '⚠️ Sari tidak menjawab (layanan AI bermasalah).');
   }
   return reply(`*🐟 SARI*\n> Status: ${dbMemory.sariOn ? 'AKTIF ✅' : 'NONAKTIF ⏸️'}\n> Pesanan tercatat: ${(dbMemory.sariOrders || []).length}\n\n\`.sari on\`  \`.sari off\`  \`.sari pesanan\`  \`.sari tes <pesan>\``);
-}, { usage: '.sari on' });
+});
 
 // Ringkasan kesehatan bot untuk owner
 on('statusbot', async ({ isOwner, reply }) => {
