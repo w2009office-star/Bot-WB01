@@ -770,15 +770,14 @@ on(MENU_CATEGORIES.ANIME, async ({ cmd, reply, send }) => {
 });
 
 /* ── Stiker & logo ── */
-// .saudio: video → stiker animasi + audio (maks 10 dtk) sebagai pesan suara pendamping.
+// .saudio: video → stiker animasi + audio sebagai pesan suara pendamping. Video panjang otomatis dipotong 6 detik (stiker & audio sama panjang).
 // Catatan: ini BUKAN stiker bersuara asli WhatsApp (format pesannya belum didukung Baileys).
 on('saudio', async (c) => {
   const q = unwrapMessageContent(QUOTED(c));
   const vid = c.unwrapped.videoMessage || q.videoMessage;
   if (!vid) return c.reply('⚠️ Balas video (atau kirim video) dengan `.saudio`.\n_Hasil: stiker animasi + audio pendamping (bukan stiker bersuara asli)._');
-  if ((vid.seconds || 0) > 30) return c.reply('⚠️ Video terlalu panjang. Pakai video maksimal 30 detik.');
   const buf = await downloadBuffer(vid, 'video');
-  const [webp, voice] = await Promise.all([mediaBufferToWebpSticker(buf, true), videoBufferToVoiceNote(buf, 10)]);
+  const [webp, voice] = await Promise.all([mediaBufferToWebpSticker(buf, true), videoBufferToVoiceNote(buf, 6)]);
   if (!webp) return c.reply('⚠️ Gagal membuat stiker dari video itu. Coba video lain.');
   await c.send({ sticker: webp });
   if (voice) await c.sock.sendMessage(c.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: c.msg });
