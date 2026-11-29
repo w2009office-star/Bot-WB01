@@ -53,17 +53,26 @@ export async function neoChat(model, content, extra = {}) {
 }
 
 /** Tanya AI lewat Neosantara lalu naze /ai/chat2. null jika tidak ada key / gagal. */
+// Buang "pikiran" model yang bocor ke jawaban (tag <think>, atau analisis Inggris seperti "Analyze the Request").
+// Mengembalikan null jika jawaban hanya berisi pikiran/terpotong, sehingga rantai pindah ke penyedia berikutnya.
+export function cleanAI(text) {
+  let t = String(text ?? '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').replace(/<(think|thinking|reasoning)>[\s\S]*$/i, '').trim();
+  if (!t) return null;
+  const startsAsReasoning = /^\W*(\d+[.)]\s*)?\W*(analy[sz]e (the )?(request|task|input|user|conversation|message)|thinking process|here'?s a thinking process|let me (think|analy[sz]e)|okay,? (let'?s|so)|the user (wants|is asking|has|said))/i.test(t);
+  const scaffold = /\*\*(role|tone|trigger|constraints?)\s*:?\*\*/i.test(t) && /\*\*(input|task|analysis|history)/i.test(t);
+  return startsAsReasoning || scaffold ? null : t;
+}
 const AI_STEP_MS = 15000; // tiap penyedia AI maks 15 dtk sebelum pindah ke cadangan
 export async function askNaze(prompt, system = '') {
   const attempts = [
-    neoEnabled() && (async () => (await neoChat(NEO_MODEL(), [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], { max_tokens: 400 }))?.content), // batasi panjang jawaban agar lebih cepat
+    neoEnabled() && (async () => (await neoChat(NEO_MODEL(), [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], { max_tokens: 600 }))?.content), // batasi panjang jawaban agar lebih cepat
     nazeEnabled() && (async () => (await nazeApi('/ai/chat2', { query: system ? `${system}\n\n${prompt}` : prompt }, { ms: 15000 }))?.result?.message),
   ].filter(Boolean);
   for (const run of attempts) {
     try {
       let timer;
       const limit = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('AI timeout')), AI_STEP_MS); });
-      const t = String((await Promise.race([run(), limit]).finally(() => clearTimeout(timer))) || '').trim();
+      const t = String(cleanAI(await Promise.race([run(), limit]).finally(() => clearTimeout(timer))) || '').trim();
       if (t) return t;
     } catch {}
   }
